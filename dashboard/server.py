@@ -531,9 +531,18 @@ class DashboardServer:
 
         @app.post("/login")
         async def login(req: Request):
-            body    = await req.json()
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False}, status_code=400)
+            identity = req.client.host if req.client else "unknown"
+            if not self._allow_login_attempt(identity):
+                return JSONResponse(
+                    {"ok": False, "error": "Too many attempts. Try again later."},
+                    status_code=429,
+                )
             entered = str(body.get("pin", "")).strip().upper()
-            now     = time.time()
+            now = time.time()
             if entered in self._pending_keys and self._pending_keys[entered] > now:
                 del self._pending_keys[entered]          # one-time use
                 tok = self._issue_token(entered)
