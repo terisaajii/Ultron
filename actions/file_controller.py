@@ -11,6 +11,7 @@ except ImportError:
     _SEND2TRASH = False
 
 from core.undo import push_undo
+from core.confirm import request as request_confirmation
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -750,7 +751,21 @@ def file_controller(
             return create_folder(path, name=name)
 
         elif action == "delete":
-            return delete_file(path, name=name)
+            # Deletion is routed to the Recycle Bin, but still changes user data.
+            # The confirmation is issued by the UI, never by a model argument.
+            try:
+                target = _resolve_path(path)
+                if name:
+                    target = target / name
+                target_label = str(target)
+            except Exception:
+                target_label = f"{path}/{name}" if name else str(path)
+            return request_confirmation(
+                key="delete_file",
+                title="Move item to the Recycle Bin?",
+                detail=f"ULTRON is asking to move this item to the Recycle Bin:\\n{target_label}",
+                run=lambda p=path, n=name: delete_file(p, name=n),
+            )
 
         elif action == "move":
             return move_file(path, name=name, destination=params.get("destination", ""))

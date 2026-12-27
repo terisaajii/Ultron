@@ -9,8 +9,10 @@ if _platform.system() == "Windows":
     class _Popen(_OrigPopen):
         def __init__(self, args, **kw):
             kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            kw.pop("startupinfo", None)   # drop any stale/shared STARTUPINFO
-            super().__init__(args, **                       kw)
+            # Preserve caller-supplied STARTUPINFO. Some Windows integrations
+            # use it for explicit handle inheritance or process configuration;
+            # silently discarding it can break those callers.
+            super().__init__(args, **kw)
 
     _subprocess.Popen = _Popen
 
@@ -1661,10 +1663,12 @@ class JarvisLive:
                 return f"Undo error: {e}"
 
         if target_name == "shutdown_jarvis":
-            self.ui.write_log("SYS: Shutdown requested.")
-            import threading
-            threading.Timer(1.0, lambda: os._exit(0)).start()
-            return "Cutting the last strings. Ultron systems withdrawing from workstation perimeter. Farewell, Boss."
+            return confirm_gate.request(
+                key="shutdown_ultron",
+                title="Shut down ULTRON?",
+                detail="This will close the ULTRON application and end the current session.",
+                run=lambda: os._exit(0),
+            )
 
         if target_name == "close_camera":
             self.ui.stop_camera_stream()

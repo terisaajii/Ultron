@@ -93,9 +93,16 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
+    now = time.monotonic()
     with _lock:
+        # There is one confirmation banner. Never replace an outstanding
+        # request: doing so could leave the user confirming a different action
+        # from the one they originally saw.
+        if _pending is not None and now - _pending.at <= TIMEOUT_SECONDS:
+            return (f"I cannot start '{title}' because another action is already "
+                    "awaiting your confirmation. Nothing new was done.")
         _pending = _Pending(key=key, title=title, detail=detail,
-                            run=run, at=time.monotonic())
+                            run=run, at=now)
 
     try:
         _show_cb(title, detail)
