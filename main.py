@@ -9,8 +9,10 @@ if _platform.system() == "Windows":
     class _Popen(_OrigPopen):
         def __init__(self, args, **kw):
             kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            kw.pop("startupinfo", None)   # drop any stale/shared STARTUPINFO
-            super().__init__(args, **                       kw)
+            # Preserve caller-supplied STARTUPINFO. Some Windows integrations
+            # use it for explicit handle inheritance or process configuration;
+            # silently discarding it can break those callers.
+            super().__init__(args, **kw)
 
     _subprocess.Popen = _Popen
 
