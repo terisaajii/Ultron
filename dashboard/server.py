@@ -38,7 +38,11 @@ except Exception:
 BASE_DIR    = Path(__file__).resolve().parent.parent
 STATIC_DIR  = Path(__file__).parent / "static"
 PORT        = 8000
-MAX_UPLOAD_MB = 500
+MAX_UPLOAD_MB = 50
+SESSION_TTL_SECONDS = 8 * 60 * 60
+DEVICE_TTL_SECONDS = 30 * 24 * 60 * 60
+LOGIN_WINDOW_SECONDS = 60
+LOGIN_MAX_ATTEMPTS = 5
 
 
 def _make_uploads_dir() -> Path:
@@ -302,6 +306,8 @@ class DashboardServer:
         _GLOBAL_DASHBOARD = self
         self._ip                          = _local_ip() if _lan_access_enabled() else "127.0.0.1"
         self._tokens: set[str]            = set()
+        self._token_expiry: dict[str, float] = {}
+        self._login_attempts: dict[str, list[float]] = {}
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
         self._clients: set[WebSocket]     = set()
@@ -316,6 +322,36 @@ class DashboardServer:
         self._login_html                  = _read("login.html")
         self._app_html                    = _read("app.html")
         self.app                          = self._build_app()
+
+    # ── session and login safety ───────────────────────────────────────────
+
+    def _valid_token(self, token: str) -> bool:
+        expires = self._token_expiry.get(token, 0)
+        if token not in self._tokens or expires <= time.time():
+            self._tokens.discard(token)
+            self._token_expiry.pop(token, None)
+            self._token_keys.pop(token, None)
+            return False
+        return True
+
+    def _issue_token(self, session_key: str) -> str:
+        token = secrets.token_urlsafe(32)
+        self._tokens.add(token)
+        self._token_expiry[token] = time.time() + SESSION_TTL_SECONDS
+        self._token_keys[token] = session_key
+        self._aes_key(session_key)
+        return token
+
+    def _allow_login_attempt(self, identity: str) -> bool:
+        now = time.time()
+        attempts = [t for t in self._login_attempts.get(identity, [])
+                    if now - t < LOGIN_WINDOW_SECONDS]
+        if len(attempts) >= LOGIN_MAX_ATTEMPTS:
+            self._login_attempts[identity] = attempts
+            return False
+        attempts.append(now)
+        self._login_attempts[identity] = attempts
+        return True
 
     # ── one-time key management ───────────────────────────────────────────
 
@@ -409,7 +445,7 @@ class DashboardServer:
 
         def _auth(req: Request) -> bool:
             tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            return bool(tok) and tok in self._tokens
+            return self._valid_token(tok)
 
         # serve avatar image for mobile UI
         @app.get("/avatar.png")
@@ -427,7 +463,7 @@ class DashboardServer:
         @app.get("/api/tts")
         async def tts_stream(text: str = "", token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not tok or not self._valid_token(tok):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             raw = text.strip()
             if not raw:
@@ -500,10 +536,7 @@ class DashboardServer:
             now     = time.time()
             if entered in self._pending_keys and self._pending_keys[entered] > now:
                 del self._pending_keys[entered]          # one-time use
-                tok = secrets.token_urlsafe(32)
-                self._tokens.add(tok)
-                self._token_keys[tok] = entered
-                self._aes_key(entered)                   # pre-derive & cache
+                tok = self._issue_token(entered)
                 if self._connect_callback:
                     self._connect_callback()
                 asyncio.create_task(self.broadcast(
@@ -531,12 +564,12 @@ class DashboardServer:
 </div></body></html>""")
 
             del self._pending_keys[key]
-            tok     = secrets.token_urlsafe(32)
+            tok = self._issue_token(key)
             dev_tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = key
-            self._aes_key(key)
-            self._device_sessions[dev_tok] = {"session_key": key}
+            self._device_sessions[dev_tok] = {
+                "session_key": key,
+                "expires_at": time.time() + DEVICE_TTL_SECONDS,
+            }
 
             if self._connect_callback:
                 self._connect_callback()
@@ -599,20 +632,29 @@ class DashboardServer:
                 body = await req.json()
             except Exception:
                 return JSONResponse({"ok": False}, status_code=400)
-            dev_tok = (body.get("device_token") or "").strip()
-            if not dev_tok or dev_tok not in self._device_sessions:
+            dev_tok = str(body.get("device_token") or "").strip()
+            device = self._device_sessions.get(dev_tok)
+            if not device or device.get("expires_at", 0) <= time.time():
+                self._device_sessions.pop(dev_tok, None)
                 return JSONResponse({"ok": False}, status_code=401)
-            session_key = self._device_sessions[dev_tok]["session_key"]
-            tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = session_key
-            self._aes_key(session_key)
+            session_key = device["session_key"]
+            tok = self._issue_token(session_key)
             if self._connect_callback:
                 self._connect_callback()
             asyncio.create_task(self.broadcast(
                 {"type": "sys", "text": "Known device reconnected automatically."}
             ))
             return JSONResponse({"ok": True, "token": tok, "key": session_key})
+
+        @app.post("/api/logout")
+        async def logout(req: Request):
+            token = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            if not self._valid_token(token):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            self._tokens.discard(token)
+            self._token_expiry.pop(token, None)
+            self._token_keys.pop(token, None)
+            return JSONResponse({"ok": True})
 
         @app.post("/api/revoke-devices")
         async def revoke_devices(req: Request):
@@ -621,7 +663,11 @@ class DashboardServer:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             count = len(self._device_sessions)
             self._device_sessions.clear()
-            return JSONResponse({"ok": True, "revoked": count})
+            self._tokens.clear()
+            self._token_expiry.clear()
+            self._token_keys.clear()
+            self._aes_cache.clear()
+            return JSONResponse({"ok": True, "revoked": count, "sessions_revoked": True})
 
         @app.post("/api/command")
         async def command(req: Request):
@@ -702,7 +748,7 @@ class DashboardServer:
                 size = 0
                 max_bytes = MAX_UPLOAD_MB * 1024 * 1024
                 try:
-                    with open(dest, "wb") as fout:
+                    with open(dest, "xb") as fout:
                         while True:
                             chunk = await file.read(65536)
                             if not chunk:
