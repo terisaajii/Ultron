@@ -14,15 +14,15 @@ This document records the minimum safety rules for developing and running ULTRON
 
 ## Dashboard security review notes
 
-The current dashboard implementation contains privileged endpoints for command dispatch, clipboard access, file upload/download, phone vision, and PC control. Authentication tokens are held in the running server process and the browser stores session/device tokens. The dashboard also contains custom AES-CBC payload encryption; this should not be treated as a replacement for authenticated TLS because CBC alone does not provide message integrity.
+The dashboard exposes privileged endpoints for command dispatch, clipboard access, file upload/download, phone vision, and PC control. Authentication tokens are held in the running server process and browser session/device storage. Custom AES-CBC payload encryption is not a replacement for authenticated TLS because CBC alone does not provide message integrity.
 
-The dashboard server includes platform-specific firewall configuration code intended to enable remote phone access. Before using remote access, inspect that behavior and make any firewall/network changes only after the user explicitly opts in. Do not broaden a network profile from Public to Private automatically.
+The dashboard now binds to loopback by default. Optional LAN mode requires the explicit environment variable `ULTRON_ALLOW_LAN=1`. ULTRON does not automatically edit firewall rules or change a Windows network profile. LAN mode should only be enabled on a trusted private network, with a narrow firewall rule configured deliberately by the user. Do not port-forward these dashboard ports.
 
 ## Development checklist
 
-- [ ] Bind to loopback by default; LAN access is an explicit opt-in.
-- [ ] Never change firewall rules or network profiles without a clear confirmation.
-- [ ] Require authenticated TLS for LAN sessions.
+- [x] Bind to loopback by default; LAN access is an explicit opt-in.
+- [x] Never change firewall rules or network profiles automatically.
+- [ ] Require authenticated TLS for LAN sessions and replace custom CBC-only protection with authenticated encryption.
 - [ ] Add rate limits and short expirations to pairing/login flows.
 - [ ] Add token revocation and logout controls.
 - [ ] Validate upload size, file type, and destination; never execute uploads.
