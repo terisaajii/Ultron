@@ -23,10 +23,12 @@ The dashboard now binds to loopback by default. Optional LAN mode requires the e
 - [x] Bind to loopback by default; LAN access is an explicit opt-in.
 - [x] Never change firewall rules or network profiles automatically.
 - [ ] Require authenticated TLS for LAN sessions and replace custom CBC-only protection with authenticated encryption.
-- [ ] Add rate limits and short expirations to pairing/login flows.
-- [ ] Add token revocation and logout controls.
-- [ ] Validate upload size, file type, and destination; never execute uploads.
-- [ ] Require confirmation for high-impact workstation actions.
+- [x] Add per-client PIN-login throttling, eight-hour session-token expiry, and 30-day paired-device expiry.
+- [x] Add bearer-token logout and revoke-all-paired-devices/session controls.
+- [x] Enforce a 50 MB upload limit, sanitized filenames, and exclusive file creation; uploads are stored, never executed.
+- [ ] Add content-type/file-signature validation and upload/download authorization tests.
+- [x] Require confirmation before file deletion and ULTRON shutdown.
+- [ ] Audit and gate remaining high-impact workstation actions.
 - [ ] Add automated tests for authentication and authorization on every privileged endpoint.
 - [ ] Keep secrets and personal data out of logs and Git.
 
